@@ -56,9 +56,12 @@ main() {
   VERSAO="$(campo VERSAO)"; FICHEIRO="$(campo FICHEIRO)"; TAMANHO="$(campo TAMANHO)"; SHA256="$(campo SHA256)"
   # Endereço do pacote: por defeito <repositório>/pacotes; o índice pode indicar outro (ex.: ficheiros de uma Release do GitHub)
   PACOTE_BASE="$(campo PACOTE_BASE)"
+  # PARTES>0: o .tar.gz está dividido em pedaços FICHEIRO.part000, .part001, … (ligações fracas)
+  PARTES="$(campo PARTES)"
   [[ "$VERSAO" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$FICHEIRO" =~ ^wenzy-ecossistema-[0-9.]+\.tar\.gz$ \
      && "$TAMANHO" =~ ^[0-9]+$ && "$SHA256" =~ ^[0-9a-f]{64}$ ]] || falha "Índice do repositório inválido"
   [[ -z "$PACOTE_BASE" || "$PACOTE_BASE" =~ ^https://[A-Za-z0-9._/-]+$ ]] || falha "Índice do repositório inválido (PACOTE_BASE)"
+  [[ -z "$PARTES" || "$PARTES" =~ ^[0-9]{1,4}$ ]] || falha "Índice do repositório inválido (PARTES)"
   local PACOTE_URL="${PACOTE_BASE:-$REPOSITORIO/pacotes}"
   local tamanho_mb=$((TAMANHO / 1024 / 1024))
 
@@ -171,6 +174,17 @@ main() {
   done
   if [[ -f "$pacote" ]] && [[ "$(sha256sum "$pacote" | cut -d' ' -f1)" == "$SHA256" ]]; then
     info "Já descarregado anteriormente"
+  elif [[ "$PARTES" =~ ^[0-9]+$ ]] && (( PARTES > 0 )); then
+    # pacote partido em pedaços (ligações fracas): descarrega cada pedaço e junta-os
+    local i nome parte
+    : > "$pacote"
+    for (( i = 0; i < PARTES; i++ )); do
+      nome="$(printf '%s.part%03d' "$FICHEIRO" "$i")"; parte="$DESTINO/$nome"
+      info "Pedaço $((i + 1))/$PARTES"
+      curl -fL --retry 8 --retry-delay 3 -C - --progress-bar -o "$parte" "$PACOTE_URL/$nome" \
+        || { rm -f "$pacote"; falha "A transferência do pedaço $nome falhou (pode correr o comando de novo)"; }
+      cat "$parte" >> "$pacote" && rm -f "$parte"
+    done
   else
     # -C -: continua uma transferência interrompida
     curl -fL --retry 5 --retry-delay 3 -C - --progress-bar -o "$pacote" "$PACOTE_URL/$FICHEIRO" \
