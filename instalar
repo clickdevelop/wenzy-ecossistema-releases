@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+# ─────────────────────────────────────────────────────────────────────────────
+#  Wenzy Ecossistema — instalador online
+#
+#  A operadora corre um único comando numa VPS Ubuntu limpa:
+#     curl -fsSL https://raw.githubusercontent.com/clickdevelop/wenzy-ecossistema-releases/main/instalar | sudo bash
+#     curl -fsSL https://raw.githubusercontent.com/clickdevelop/wenzy-ecossistema-releases/main/instalar | sudo bash -s -- --ip 203.0.113.10 --email ti@operadora.ao
+#
+#  Ordem (nada de pesado é descarregado antes de a máquina estar conforme):
+#    1. Mostra o produto e a versão disponível (lê só o índice do repositório, poucos bytes)
+#    2. Verifica a máquina: sistema, arquitectura, CPU, RAM, disco, portas, acesso à internet
+#    3. Verifica as dependências e instala só as que faltam (Docker, Java 21, …)
+#    4. Descarrega o pacote, confirma o SHA-256 e a assinatura Ed25519 da Click34
+#    5. Desempacota e corre o instalar.sh do pacote (os argumentos passam para ele)
+#
+#  Publicado por installer/publicar-repositorio.sh, que preenche o endereço do repositório
+#  e a chave pública da Click34.
+# ─────────────────────────────────────────────────────────────────────────────
+set -Eeuo pipefail
+
+REPOSITORIO="${WENZY_REPOSITORIO:-https://raw.githubusercontent.com/clickdevelop/wenzy-ecossistema-releases/main}"
+CANAL="${WENZY_CANAL:-estavel}"
+SISTEMAS_SUPORTADOS="24.04 26.04"
+DESTINO=/var/lib/wenzy-instalador
+CHAVE_CLICK34='-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEA2Xv9ieamj976XiUbeaJ0BNgeWNjt0aoo/fgIghwi0gc=
+-----END PUBLIC KEY-----'
+
+if [[ -t 1 ]]; then
+  C_OK=$'\e[32m'; C_ERRO=$'\e[31m'; C_AVISO=$'\e[33m'; C_TITULO=$'\e[1;36m'; C_FRACO=$'\e[2m'; C_FIM=$'\e[0m'
+else
+  C_OK=; C_ERRO=; C_AVISO=; C_TITULO=; C_FRACO=; C_FIM=
+fi
+ok()    { echo "  ${C_OK}✔${C_FIM} $*"; }
+aviso() { echo "  ${C_AVISO}!${C_FIM} $*"; }
+info()  { echo "  ${C_FRACO}·${C_FIM} $*"; }
+falha() { echo; echo "  ${C_ERRO}✘ $*${C_FIM}" >&2; echo "  Nada foi instalado nem descarregado." >&2; exit 1; }
+passo() { echo; echo "${C_TITULO}▶ $*${C_FIM}"; }
+
+# lê um campo "CHAVE=valor" do índice (sem executar nada do que vem da rede)
+campo() { grep -m1 "^$1=" <<<"$INDICE" | cut -d= -f2- | tr -d '\r'; }
+
+main() {
+  local args=("$@") porta=8443 forcar=0 i
+  for ((i = 0; i < ${#args[@]}; i++)); do
+    case "${args[$i]}" in
+      --porta) porta="${args[$((i + 1))]:-8443}" ;;
+      --forcar) forcar=1 ;;
+    esac
+  done
+
+  # ── 0. Produto e versão ───────────────────────────────────────────────────
+  command -v curl >/dev/null || falha "É preciso o curl (sudo apt-get install -y curl)"
+  INDICE="$(curl -fsSL --max-time 20 "$REPOSITORIO/canais/$CANAL")" \
+    || falha "Não foi possível contactar o repositório $REPOSITORIO"
+  VERSAO="$(campo VERSAO)"; FICHEIRO="$(campo FICHEIRO)"; TAMANHO="$(campo TAMANHO)"; SHA256="$(campo SHA256)"
+  # Endereço do pacote: por defeito <repositório>/pacotes; o índice pode indicar outro (ex.: ficheiros de uma Release do GitHub)
+  PACOTE_BASE="$(campo PACOTE_BASE)"
+  [[ "$VERSAO" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$FICHEIRO" =~ ^wenzy-ecossistema-[0-9.]+\.tar\.gz$ \
+     && "$TAMANHO" =~ ^[0-9]+$ && "$SHA256" =~ ^[0-9a-f]{64}$ ]] || falha "Índice do repositório inválido"
+  [[ -z "$PACOTE_BASE" || "$PACOTE_BASE" =~ ^https://[A-Za-z0-9._/-]+$ ]] || falha "Índice do repositório inválido (PACOTE_BASE)"
+  local PACOTE_URL="${PACOTE_BASE:-$REPOSITORIO/pacotes}"
+  local tamanho_mb=$((TAMANHO / 1024 / 1024))
+
+  echo "${C_TITULO}"
+  echo "  ╔══════════════════════════════════════════════╗"
+  echo "  ║              WENZY ECOSSISTEMA               ║"
+  printf "  ║%*s%s%*s║\n" $(((46 - ${#VERSAO} - 7) / 2)) "" "versão $VERSAO" $(((46 - ${#VERSAO} - 7 + 1) / 2)) ""
+  echo "  ╚══════════════════════════════════════════════╝${C_FIM}"
+  info "Repositório: $REPOSITORIO (canal $CANAL) · pacote ${tamanho_mb} MB"
+  [[ "$REPOSITORIO" == https://* ]] || aviso "Repositório sem HTTPS: a integridade é garantida só pela assinatura da Click34"
+
+  # ── 1. Requisitos ─────────────────────────────────────────────────────────
+  passo "1/4 Verificar os requisitos da máquina"
+  [[ $EUID -eq 0 ]] || falha "Execute como administrador: curl -fsSL $REPOSITORIO/instalar | sudo bash"
+
+  local erros=()
+  # shellcheck disable=SC1091
+  . /etc/os-release
+  if [[ "${ID:-}" == "ubuntu" && " $SISTEMAS_SUPORTADOS " == *" ${VERSION_ID:-} "* ]]; then
+    ok "$PRETTY_NAME"
+  elif [[ $forcar -eq 1 ]]; then
+    aviso "${PRETTY_NAME:-Sistema desconhecido} não suportado oficialmente (continuar por --forcar)"
+  else
+    erros+=("Sistema: é necessário Ubuntu ${SISTEMAS_SUPORTADOS// / ou } LTS (encontrado: ${PRETTY_NAME:-desconhecido})")
+  fi
+
+  local arq; arq="$(dpkg --print-architecture 2>/dev/null || uname -m)"
+  if [[ "$arq" == "amd64" || "$arq" == "arm64" ]]; then ok "Arquitectura $arq"
+  else erros+=("Arquitectura não suportada: $arq (amd64 ou arm64)"); fi
+
+  local cpus ram_mb disco_gb precisa_gb
+  cpus="$(nproc)"
+  ram_mb="$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)"
+  disco_gb="$(df -BG --output=avail / | tail -1 | tr -dc '0-9')"
+  # 30 GB para a plataforma e os mercados + o pacote descarregado e desempacotado
+  precisa_gb=$((30 + (TAMANHO * 2) / 1024 / 1024 / 1024 + 1))
+  if (( cpus >= 2 )); then ok "$cpus vCPU"; else erros+=("CPU: são precisos pelo menos 2 vCPU (há $cpus)"); fi
+  (( cpus >= 4 )) || aviso "Recomendado: 4 vCPU"
+  if (( ram_mb >= 3800 )); then ok "$((ram_mb / 1024)) GB de RAM"; else erros+=("RAM: são precisos pelo menos 4 GB (há ${ram_mb} MB)"); fi
+  (( ram_mb >= 7600 )) || aviso "Recomendado: 8 GB de RAM (cada mercado usa cerca de 1 GB)"
+  if (( disco_gb >= precisa_gb )); then ok "${disco_gb} GB livres em /"
+  else erros+=("Disco: são precisos ${precisa_gb} GB livres em / (há ${disco_gb} GB)"); fi
+
+  local p ocupadas=()
+  for p in 80 443 "$porta"; do
+    if ss -ltnH "( sport = :$p )" 2>/dev/null | grep -q .; then
+      # reinstalação/actualização: as portas já são da própria plataforma
+      if docker ps --format '{{.Names}}' 2>/dev/null | grep -qxE 'wenzy-(painel|traefik)'; then continue; fi
+      ocupadas+=("$p")
+    fi
+  done
+  if (( ${#ocupadas[@]} == 0 )); then ok "Portas 80, 443 e $porta livres"
+  else erros+=("Portas ocupadas por outro serviço: ${ocupadas[*]}"); fi
+
+  local site falhou=()
+  for site in "$REPOSITORIO" https://download.docker.com "http://${UBUNTU_MIRROR:-archive.ubuntu.com}"; do
+    curl -fsS -o /dev/null --max-time 15 -I "$site" 2>/dev/null || curl -sS -o /dev/null --max-time 15 "$site" 2>/dev/null || falhou+=("$site")
+  done
+  if (( ${#falhou[@]} == 0 )); then ok "Acesso à internet (repositório, Docker, Ubuntu)"
+  else erros+=("Sem acesso a: ${falhou[*]}"); fi
+
+  if (( ${#erros[@]} > 0 )); then
+    echo
+    echo "  ${C_ERRO}A máquina não cumpre os requisitos:${C_FIM}" >&2
+    for i in "${erros[@]}"; do echo "    ${C_ERRO}✘${C_FIM} $i" >&2; done
+    falha "Corrija os pontos acima e corra o comando de novo."
+  fi
+
+  # ── 2. Dependências ───────────────────────────────────────────────────────
+  passo "2/4 Verificar as dependências"
+  export DEBIAN_FRONTEND=noninteractive
+  local pacotes=(ca-certificates curl gnupg openssl jq ufw fail2ban chrony unattended-upgrades openjdk-21-jre-headless iproute2 tar)
+  local faltam=() pkg
+  for pkg in "${pacotes[@]}"; do
+    if dpkg -s "$pkg" >/dev/null 2>&1; then info "$pkg ${C_FRACO}já instalado${C_FIM}"; else faltam+=("$pkg"); fi
+  done
+  if (( ${#faltam[@]} > 0 )); then
+    echo "  ➜ A instalar: ${faltam[*]}"
+    apt-get -o DPkg::Lock::Timeout=600 update -qq || falha "apt-get update falhou"
+    apt-get -o DPkg::Lock::Timeout=600 install -y -qq "${faltam[@]}" >/dev/null || falha "Não foi possível instalar: ${faltam[*]}"
+  fi
+  ok "Pacotes do sistema"
+
+  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+    info "Docker $(docker version --format '{{.Server.Version}}' 2>/dev/null || echo '?') ${C_FRACO}já instalado${C_FIM}"
+  else
+    echo "  ➜ A instalar o Docker (repositório oficial)"
+    install -m 0755 -d /etc/apt/keyrings
+    curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+    chmod a+r /etc/apt/keyrings/docker.asc
+    echo "deb [arch=$arq signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${VERSION_CODENAME} stable" \
+      > /etc/apt/sources.list.d/docker.list
+    apt-get -o DPkg::Lock::Timeout=600 update -qq
+    apt-get -o DPkg::Lock::Timeout=600 install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin >/dev/null \
+      || falha "Não foi possível instalar o Docker"
+  fi
+  systemctl enable --now docker >/dev/null 2>&1 || true
+  docker info >/dev/null 2>&1 || falha "O Docker não arrancou"
+  ok "Docker $(docker version --format '{{.Server.Version}}')"
+  java -version >/dev/null 2>&1 || falha "O Java 21 não ficou disponível"
+  ok "Java $(java -version 2>&1 | awk -F'"' '/version/ {print $2}')"
+
+  # ── 3. Descarregar e confirmar ────────────────────────────────────────────
+  passo "3/4 Descarregar o pacote $FICHEIRO (${tamanho_mb} MB)"
+  install -d -m 0700 "$DESTINO"
+  local pacote="$DESTINO/$FICHEIRO" antigo
+  # transferências de versões anteriores (ex.: uma instalação que falhou) só ocupam disco
+  for antigo in "$DESTINO"/wenzy-ecossistema-*; do
+    [[ -e "$antigo" && "$antigo" != "$pacote" && "$antigo" != "$pacote.sig" ]] && rm -rf "$antigo"
+  done
+  if [[ -f "$pacote" ]] && [[ "$(sha256sum "$pacote" | cut -d' ' -f1)" == "$SHA256" ]]; then
+    info "Já descarregado anteriormente"
+  else
+    # -C -: continua uma transferência interrompida
+    curl -fL --retry 5 --retry-delay 3 -C - --progress-bar -o "$pacote" "$PACOTE_URL/$FICHEIRO" \
+      || falha "A transferência falhou (pode correr o comando de novo: continua onde parou)"
+  fi
+  curl -fsSL --max-time 20 -o "$pacote.sig" "$PACOTE_URL/$FICHEIRO.sig" || falha "Não foi possível obter a assinatura"
+
+  local sha; sha="$(sha256sum "$pacote" | cut -d' ' -f1)"
+  if [[ "$sha" != "$SHA256" ]]; then
+    rm -f "$pacote"
+    falha "O pacote descarregado está corrompido (SHA-256 não confere). Corra o comando de novo."
+  fi
+  ok "SHA-256 confere"
+
+  local tmp; tmp="$(mktemp -d)"
+  printf '%s\n' "$CHAVE_CLICK34" > "$tmp/click34.pem"
+  printf 'wenzy-pacote:%s' "$sha" > "$tmp/mensagem"
+  base64 -d "$pacote.sig" > "$tmp/assinatura" 2>/dev/null || { rm -rf "$tmp"; falha "Assinatura em formato inválido"; }
+  if ! openssl pkeyutl -verify -pubin -inkey "$tmp/click34.pem" -rawin -in "$tmp/mensagem" -sigfile "$tmp/assinatura" >/dev/null 2>&1; then
+    rm -rf "$tmp" "$pacote"
+    falha "ASSINATURA INVÁLIDA: o pacote não é da Click34 ou foi alterado. Não foi instalado."
+  fi
+  rm -rf "$tmp"
+  ok "Assinatura da Click34 válida"
+
+  # ── 4. Instalar ───────────────────────────────────────────────────────────
+  passo "4/4 Instalar"
+  local pasta="$DESTINO/${FICHEIRO%.tar.gz}"
+  rm -rf "$pasta"
+  tar -xzf "$pacote" -C "$DESTINO" || falha "Não foi possível desempacotar o pacote"
+  [[ "$(tr -d '[:space:]' < "$pasta/VERSAO")" == "$VERSAO" ]] || falha "A versão dentro do pacote não confere com o índice"
+  ok "Pacote desempacotado em $pasta"
+  echo
+  cd "$pasta"
+  # o mesmo instalar.sh da instalação offline (volta a confirmar a máquina, agora sem nada a instalar)
+  # o painel usa o mesmo repositório para a Wenzy Store (<repositório>/loja)
+  export WENZY_REPOSITORIO="$REPOSITORIO"
+  exec ./instalar.sh "${args[@]}"
+}
+
+# tudo dentro de main: se a transferência deste script for cortada a meio, nada é executado
+main "$@"
