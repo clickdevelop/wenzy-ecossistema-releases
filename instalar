@@ -181,16 +181,18 @@ main() {
     for (( i = 0; i < PARTES; i++ )); do
       nome="$(printf '%s.part%03d' "$FICHEIRO" "$i")"; parte="$DESTINO/$nome"
       info "Pedaço $((i + 1))/$PARTES"
-      curl -fL --retry 8 --retry-delay 3 -C - --progress-bar -o "$parte" "$PACOTE_URL/$nome" \
+      # --http1.1: evita o "HTTP/2 stream ... PROTOCOL_ERROR" do CDN do GitHub em ligações fracas
+      # --retry-all-errors: repete também em erros de transferência (92, 18, 56), não só os "transitórios"
+      curl -fL --http1.1 --retry 8 --retry-delay 3 --retry-all-errors -C - --progress-bar -o "$parte" "$PACOTE_URL/$nome" \
         || { rm -f "$pacote"; falha "A transferência do pedaço $nome falhou (pode correr o comando de novo)"; }
       cat "$parte" >> "$pacote" && rm -f "$parte"
     done
   else
-    # -C -: continua uma transferência interrompida
-    curl -fL --retry 5 --retry-delay 3 -C - --progress-bar -o "$pacote" "$PACOTE_URL/$FICHEIRO" \
+    # -C -: continua uma transferência interrompida; --http1.1 evita o PROTOCOL_ERROR do HTTP/2
+    curl -fL --http1.1 --retry 8 --retry-delay 3 --retry-all-errors -C - --progress-bar -o "$pacote" "$PACOTE_URL/$FICHEIRO" \
       || falha "A transferência falhou (pode correr o comando de novo: continua onde parou)"
   fi
-  curl -fsSL --max-time 20 -o "$pacote.sig" "$PACOTE_URL/$FICHEIRO.sig" || falha "Não foi possível obter a assinatura"
+  curl -fsSL --http1.1 --retry 5 --retry-all-errors --max-time 60 -o "$pacote.sig" "$PACOTE_URL/$FICHEIRO.sig" || falha "Não foi possível obter a assinatura"
 
   local sha; sha="$(sha256sum "$pacote" | cut -d' ' -f1)"
   if [[ "$sha" != "$SHA256" ]]; then
