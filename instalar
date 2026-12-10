@@ -20,7 +20,7 @@ set -Eeuo pipefail
 
 REPOSITORIO="${WENZY_REPOSITORIO:-https://raw.githubusercontent.com/clickdevelop/wenzy-ecossistema-releases/main}"
 CANAL="${WENZY_CANAL:-estavel}"
-SISTEMAS_SUPORTADOS="24.04 26.04"
+SISTEMAS_SUPORTADOS="22.04 24.04 26.04"
 DESTINO=/var/lib/wenzy-instalador
 CHAVE_CLICK34='-----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEA2Xv9ieamj976XiUbeaJ0BNgeWNjt0aoo/fgIghwi0gc=
