@@ -1,8 +1,8 @@
 PRODUTO=Wenzy Ecossistema
-VERSAO=0.2.33
-FICHEIRO=wenzy-ecossistema-0.2.33.tar.gz
-TAMANHO=970505961
-SHA256=36ade7a408cf6522ebd0e4217e429a75ae9ecef001c98622e6c6cb2b8d94b656
-PUBLICADO=2026-12-08T17:29:33Z
-PACOTE_BASE=https://github.com/clickdevelop/wenzy-ecossistema-releases/releases/download/v0.2.33
+VERSAO=0.2.35
+FICHEIRO=wenzy-ecossistema-0.2.35.tar.gz
+TAMANHO=970536047
+SHA256=b6da2d55707206f007fb26eeecd99be6ac8706648a6478f3a84a8118d77610c7
+PUBLICADO=2026-12-10T10:50:21Z
+PACOTE_BASE=https://github.com/clickdevelop/wenzy-ecossistema-releases/releases/download/v0.2.35
 PARTES=10
