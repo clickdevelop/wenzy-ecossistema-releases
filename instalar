@@ -38,7 +38,7 @@ falha() { echo; echo "  ${C_ERRO}✘ $*${C_FIM}" >&2; echo "  Nada foi instalado
 passo() { echo; echo "${C_TITULO}▶ $*${C_FIM}"; }
 
 # lê um campo "CHAVE=valor" do índice (sem executar nada do que vem da rede)
-campo() { grep -m1 "^$1=" <<<"$INDICE" | cut -d= -f2- | tr -d '\r'; }
+campo() { grep -m1 "^$1=" <<<"$INDICE" | cut -d= -f2- | tr -d '\r' || true; }
 
 main() {
   local args=("$@") porta=8443 forcar=0 i
